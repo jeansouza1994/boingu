@@ -1,0 +1,436 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Jogo Boingu</title>
+<meta name="claude:search" content="Um pequeno jogo 2D no navegador em que uma bolinha rosa com anteninha, o Boingu, anda de um lado para o outro. O jogador usa as setas ou A e D para mover o personagem, que quica ao andar sobre um cenário de céu azul, nuvens, colinas e chão de grama. Parecido com um jogo de plataforma simples.">
+<style>
+  /* ===== ESTILO DA PÁGINA ===== */
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: #1e1b2e;
+    font-family: "Segoe UI", Arial, sans-serif;
+    color: #fff;
+  }
+  body {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 14px;
+  }
+  h1 {
+    margin: 0;
+    font-size: 32px;
+    letter-spacing: 2px;
+  }
+  canvas {
+    border-radius: 12px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+    max-width: 95vw;
+  }
+  .dica {
+    opacity: 0.8;
+    font-size: 15px;
+  }
+  kbd {
+    background: #3a3555;
+    border-radius: 4px;
+    padding: 2px 7px;
+    font-family: inherit;
+  }
+</style>
+</head>
+<body>
+  <h1>BOINGU</h1>
+  <canvas id="jogo" width="800" height="450"></canvas>
+  <div class="dica">
+    <kbd>←</kbd> <kbd>→</kbd> ou <kbd>A</kbd> <kbd>D</kbd> andar ·
+    <kbd>Espaço</kbd> <kbd>↑</kbd> ou <kbd>W</kbd> pular ·
+    <kbd>F</kbd> soltar fogo
+  </div>
+  <div class="dica" style="font-size:13px; opacity:0.6">Clique no jogo primeiro, se o teclado não responder</div>
+
+<script>
+// ===== CONFIGURAÇÃO DO CANVAS =====
+const canvas = document.getElementById("jogo");
+const ctx = canvas.getContext("2d");
+const LARGURA = canvas.width;
+const ALTURA = canvas.height;
+const CHAO_Y = 360; // altura onde fica o chão
+
+// ===== O PERSONAGEM =====
+const boingu = {
+  x: LARGURA / 2,   // posição horizontal (centro do corpo)
+  raio: 32,         // tamanho do corpo
+  velocidade: 0,    // velocidade atual
+  velMax: 4.5,      // velocidade máxima
+  aceleracao: 0.5,  // quão rápido ele ganha velocidade
+  atrito: 0.82,     // quão rápido ele para
+  direcao: 1,       // 1 = olhando para direita, -1 = esquerda
+  passo: 0,         // contador usado na animação de balanço
+
+  // pulo
+  alturaPulo: 0,    // quanto ele está acima do chão
+  velY: 0,          // velocidade vertical (positivo = subindo)
+  forcaPulo: 11,    // força do pulo
+  gravidade: 0.55,  // quão rápido ele cai
+  noChao: true,
+  segurandoPulo: false, // evita pular sem parar segurando a tecla
+  impacto: 0,       // "amasso" ao cair no chão (vai de 1 até 0)
+
+  // fogo
+  recargaFogo: 0,   // quadros que faltam para poder atirar de novo
+  bocaAberta: 0     // quadros com a boca aberta depois de atirar
+};
+
+// ===== FOGO =====
+let bolasDeFogo = [];
+let faiscas = [];
+const aleatorio = (min, max) => min + Math.random() * (max - min);
+
+// ===== TECLADO =====
+const teclas = {};
+window.addEventListener("keydown", (e) => {
+  teclas[e.key.toLowerCase()] = true;
+  if (e.key.startsWith("Arrow") || e.key === " ") e.preventDefault(); // evita rolar a página
+});
+window.addEventListener("keyup", (e) => {
+  teclas[e.key.toLowerCase()] = false;
+});
+
+// ===== ATUALIZA A LÓGICA A CADA QUADRO =====
+function atualizar() {
+  const b = boingu;
+  const esquerda = teclas["arrowleft"] || teclas["a"];
+  const direita = teclas["arrowright"] || teclas["d"];
+  const pular = teclas[" "] || teclas["arrowup"] || teclas["w"];
+  const atirar = teclas["f"];
+
+  if (esquerda && !direita) {
+    boingu.velocidade -= boingu.aceleracao;
+    boingu.direcao = -1;
+  } else if (direita && !esquerda) {
+    boingu.velocidade += boingu.aceleracao;
+    boingu.direcao = 1;
+  } else {
+    boingu.velocidade *= boingu.atrito; // vai parando aos poucos
+    if (Math.abs(boingu.velocidade) < 0.05) boingu.velocidade = 0;
+  }
+
+  // limita a velocidade
+  boingu.velocidade = Math.max(-boingu.velMax, Math.min(boingu.velMax, boingu.velocidade));
+  boingu.x += boingu.velocidade;
+
+  // não deixa sair da tela
+  if (boingu.x < boingu.raio) { boingu.x = boingu.raio; boingu.velocidade = 0; }
+  if (boingu.x > LARGURA - boingu.raio) { boingu.x = LARGURA - boingu.raio; boingu.velocidade = 0; }
+
+  // ----- PULO -----
+  // só pula se estiver no chão e se a tecla foi apertada de novo
+  if (pular && b.noChao && !b.segurandoPulo) {
+    b.velY = b.forcaPulo;
+    b.noChao = false;
+  }
+  b.segurandoPulo = pular;
+
+  if (!b.noChao) {
+    b.alturaPulo += b.velY;
+    b.velY -= b.gravidade; // a gravidade puxa para baixo
+    if (b.alturaPulo <= 0) { // tocou o chão
+      b.alturaPulo = 0;
+      b.velY = 0;
+      b.noChao = true;
+      b.impacto = 1;
+    }
+  }
+  b.impacto *= 0.85; // o amasso da queda vai sumindo
+
+  // ----- FOGO -----
+  if (b.recargaFogo > 0) b.recargaFogo--;
+  if (b.bocaAberta > 0) b.bocaAberta--;
+  if (atirar && b.recargaFogo === 0) {
+    soltarFogo();
+    b.recargaFogo = 18; // ~0,3 segundo entre um tiro e outro
+  }
+  atualizarFogo();
+  moverNuvens();
+
+  // avança a animação conforme ele anda (ou devagar quando parado)
+  const andando = b.noChao && Math.abs(b.velocidade) > 0.1;
+  b.passo += andando ? Math.abs(b.velocidade) * 0.06 : 0.03;
+}
+
+// ===== FORMA DO BOINGU NESTE QUADRO =====
+// (usada para desenhar e para saber de onde sai o fogo)
+function formaDoBoingu() {
+  const b = boingu;
+  const andando = b.noChao && Math.abs(b.velocidade) > 0.1;
+  let quique, amasso;
+
+  if (!b.noChao) {
+    quique = 0;
+    amasso = 1 + Math.min(0.15, Math.abs(b.velY) * 0.015); // estica no ar
+  } else if (andando) {
+    quique = Math.abs(Math.sin(b.passo)) * 12; // pulinhos ao andar
+    amasso = 1 - Math.abs(Math.cos(b.passo)) * 0.12;
+  } else {
+    quique = Math.sin(b.passo) * 1.5 + 1.5; // "respirando" parado
+    amasso = 1;
+  }
+  amasso -= b.impacto * 0.25; // achata ao cair no chão
+
+  const largura = b.raio * (2 - amasso);
+  const altura = b.raio * amasso;
+  const centroY = CHAO_Y - altura - quique - b.alturaPulo;
+  return { andando, quique, largura, altura, centroY };
+}
+
+// ===== BOLAS DE FOGO =====
+function soltarFogo() {
+  const b = boingu;
+  const forma = formaDoBoingu();
+  const x = b.x + b.direcao * 26; // sai da boca
+  const y = forma.centroY + 5;
+
+  bolasDeFogo.push({ x, y, vx: b.direcao * 9 + b.velocidade * 0.5, dir: b.direcao, fase: 0 });
+  b.bocaAberta = 10;
+
+  // estouro de faíscas na boca
+  for (let i = 0; i < 8; i++) {
+    criarFaisca(x, y, b.direcao * aleatorio(1, 3), aleatorio(-2, 2));
+  }
+}
+
+function criarFaisca(x, y, vx, vy) {
+  const vida = Math.floor(aleatorio(18, 32));
+  faiscas.push({ x, y, vx, vy, vida, max: vida, tam: aleatorio(2, 4.5) });
+}
+
+function atualizarFogo() {
+  for (const bola of bolasDeFogo) {
+    bola.x += bola.vx;
+    bola.fase += 0.3;
+    bola.y += Math.sin(bola.fase) * 0.6; // ondula um pouquinho
+    // rastro de faíscas
+    criarFaisca(bola.x - bola.dir * 8, bola.y + aleatorio(-4, 4),
+                -bola.vx * 0.15 + aleatorio(-0.5, 0.5), aleatorio(-1.2, 0.3));
+  }
+  // remove as que saíram da tela
+  bolasDeFogo = bolasDeFogo.filter(bola => bola.x > -40 && bola.x < LARGURA + 40);
+
+  for (const f of faiscas) {
+    f.x += f.vx;
+    f.y += f.vy;
+    f.vy -= 0.03; // sobem devagar, como fumaça
+    f.vida--;
+  }
+  faiscas = faiscas.filter(f => f.vida > 0);
+}
+
+function desenharFogo() {
+  // faíscas: amarelas no começo, vermelhas e transparentes no fim
+  for (const f of faiscas) {
+    const t = f.vida / f.max;
+    ctx.fillStyle = `rgba(255, ${Math.floor(90 + 150 * t)}, 30, ${t})`;
+    ctx.beginPath();
+    ctx.arc(f.x, f.y, f.tam * t + 0.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  for (const bola of bolasDeFogo) {
+    const pulso = 1 + Math.sin(bola.fase * 2) * 0.1;
+
+    // cauda da chama
+    ctx.fillStyle = "rgba(255, 110, 20, 0.6)";
+    ctx.beginPath();
+    ctx.ellipse(bola.x - bola.dir * 12, bola.y, 18 * pulso, 8, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // bola brilhante: branco no meio, amarelo, laranja e some nas bordas
+    const raio = 20 * pulso;
+    const brilho = ctx.createRadialGradient(bola.x, bola.y, 0, bola.x, bola.y, raio);
+    brilho.addColorStop(0, "rgba(255, 255, 230, 1)");
+    brilho.addColorStop(0.3, "rgba(255, 220, 70, 1)");
+    brilho.addColorStop(0.65, "rgba(255, 120, 20, 0.85)");
+    brilho.addColorStop(1, "rgba(255, 60, 0, 0)");
+    ctx.fillStyle = brilho;
+    ctx.beginPath();
+    ctx.arc(bola.x, bola.y, raio, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+// ===== DESENHA O CENÁRIO =====
+const nuvens = [
+  { x: 120, y: 80, t: 1 },
+  { x: 420, y: 55, t: 1.3 },
+  { x: 680, y: 110, t: 0.9 }
+];
+
+// nuvens andam devagar para a direita e voltam pelo outro lado
+function moverNuvens() {
+  for (const n of nuvens) {
+    n.x += 0.2 * n.t;
+    if (n.x > LARGURA + 80) n.x = -80;
+  }
+}
+
+function desenharCenario() {
+  // céu em degradê
+  const ceu = ctx.createLinearGradient(0, 0, 0, CHAO_Y);
+  ceu.addColorStop(0, "#5fb8ff");
+  ceu.addColorStop(1, "#c9ecff");
+  ctx.fillStyle = ceu;
+  ctx.fillRect(0, 0, LARGURA, CHAO_Y);
+
+  // sol
+  ctx.fillStyle = "#ffe066";
+  ctx.beginPath();
+  ctx.arc(700, 70, 34, 0, Math.PI * 2);
+  ctx.fill();
+
+  // nuvens (o movimento delas fica em moverNuvens)
+  ctx.fillStyle = "rgba(255,255,255,0.9)";
+  for (const n of nuvens) {
+    ctx.beginPath();
+    ctx.arc(n.x, n.y, 22 * n.t, 0, Math.PI * 2);
+    ctx.arc(n.x + 25 * n.t, n.y - 10 * n.t, 26 * n.t, 0, Math.PI * 2);
+    ctx.arc(n.x + 52 * n.t, n.y, 20 * n.t, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // colinas ao fundo
+  ctx.fillStyle = "#8fd18a";
+  ctx.beginPath();
+  ctx.moveTo(0, CHAO_Y);
+  for (let x = 0; x <= LARGURA; x += 10) {
+    ctx.lineTo(x, CHAO_Y - 40 - Math.sin(x / 90) * 25);
+  }
+  ctx.lineTo(LARGURA, CHAO_Y);
+  ctx.fill();
+
+  // chão (grama + terra)
+  ctx.fillStyle = "#4caf50";
+  ctx.fillRect(0, CHAO_Y, LARGURA, 18);
+  ctx.fillStyle = "#8d5a3b";
+  ctx.fillRect(0, CHAO_Y + 18, LARGURA, ALTURA - CHAO_Y - 18);
+}
+
+// ===== DESENHA O BOINGU =====
+function desenharBoingu() {
+  const b = boingu;
+  const { andando, quique, largura, altura, centroY } = formaDoBoingu();
+
+  // sombra no chão (fica menor e mais clara quando ele sobe)
+  const tamSombra = Math.max(0.3, 1 - quique / 40 - b.alturaPulo / 250);
+  ctx.fillStyle = `rgba(0,0,0,${0.2 * Math.max(0.4, 1 - b.alturaPulo / 200)})`;
+  ctx.beginPath();
+  ctx.ellipse(b.x, CHAO_Y + 4, b.raio * tamSombra, 6, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.save();
+  ctx.translate(b.x, centroY);
+  ctx.scale(b.direcao, 1); // vira para o lado em que anda
+  ctx.rotate(b.velocidade * 0.025); // inclina um pouco ao andar
+
+  // pezinhos
+  const pe = andando ? Math.sin(b.passo * 2) * 7 : 0;
+  ctx.fillStyle = "#c2185b";
+  ctx.beginPath();
+  ctx.ellipse(-12 + pe, altura - 2, 10, 6, 0, 0, Math.PI * 2);
+  ctx.ellipse(12 - pe, altura - 2, 10, 6, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // corpo
+  const corpo = ctx.createRadialGradient(-10, -12, 5, 0, 0, b.raio * 1.2);
+  corpo.addColorStop(0, "#ff9ec8");
+  corpo.addColorStop(1, "#e91e63");
+  ctx.fillStyle = corpo;
+  ctx.beginPath();
+  ctx.ellipse(0, 0, largura, altura, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // anteninha com bolinha na ponta
+  const balancoAntena = Math.sin(b.passo * 1.5) * 6;
+  ctx.strokeStyle = "#c2185b";
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(0, -altura + 2);
+  ctx.quadraticCurveTo(-4 + balancoAntena / 2, -altura - 14, balancoAntena - 3, -altura - 24);
+  ctx.stroke();
+  ctx.fillStyle = "#ffeb3b";
+  ctx.beginPath();
+  ctx.arc(balancoAntena - 3, -altura - 26, 5, 0, Math.PI * 2);
+  ctx.fill();
+
+  // olhos (deslocados para a frente)
+  const piscando = Math.floor(performance.now() / 120) % 30 === 0;
+  ctx.fillStyle = "#fff";
+  ctx.beginPath();
+  ctx.ellipse(6, -8, 8, piscando ? 1 : 10, 0, 0, Math.PI * 2);
+  ctx.ellipse(22, -8, 7, piscando ? 1 : 9, 0, 0, Math.PI * 2);
+  ctx.fill();
+  if (!piscando) {
+    ctx.fillStyle = "#222";
+    ctx.beginPath();
+    ctx.arc(9, -7, 4, 0, Math.PI * 2);
+    ctx.arc(24, -7, 3.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // bochecha
+  ctx.fillStyle = "rgba(255,255,255,0.35)";
+  ctx.beginPath();
+  ctx.ellipse(14, 8, 6, 3, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  if (b.bocaAberta > 0) {
+    // boca aberta em "O" logo depois de soltar fogo
+    ctx.fillStyle = "#6a0f33";
+    ctx.beginPath();
+    ctx.ellipse(18, 7, 5, 6, 0, 0, Math.PI * 2);
+    ctx.fill();
+  } else {
+    // boquinha sorrindo
+    ctx.strokeStyle = "#6a0f33";
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(16, 4, 6, 0.2, Math.PI - 0.2);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+// ===== LOOP DO JOGO =====
+// A lógica sempre roda 60 vezes por segundo, não importa o monitor
+// (60 Hz, 144 Hz...). Assim o jogo tem a mesma velocidade para todo mundo.
+const PASSO_MS = 1000 / 60;
+let ultimoTempo = performance.now();
+let tempoAcumulado = 0;
+
+function loop(agora) {
+  // tempo desde o último quadro (limitado, para não "pular" depois de trocar de aba)
+  tempoAcumulado += Math.max(0, Math.min(agora - ultimoTempo, 250));
+  ultimoTempo = agora;
+
+  while (tempoAcumulado >= PASSO_MS) {
+    atualizar();
+    tempoAcumulado -= PASSO_MS;
+  }
+
+  desenharCenario();
+  desenharBoingu();
+  desenharFogo();
+  requestAnimationFrame(loop);
+}
+canvas.tabIndex = 0;
+canvas.addEventListener("click", () => canvas.focus());
+window.focus();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
