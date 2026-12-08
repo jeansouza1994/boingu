@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Jogo Boingu</title>
-<meta name="claude:search" content="Um pequeno jogo 2D no navegador em que uma bolinha rosa com anteninha, o Boingu, anda de um lado para o outro. O jogador usa as setas ou A e D para mover o personagem, que quica ao andar sobre um cenário de céu azul, nuvens, colinas e chão de grama. Parecido com um jogo de plataforma simples.">
+<meta name="claude:search" content="Um pequeno jogo 2D no navegador em que uma bolinha rosa com anteninha, o Boingu, anda, pula e solta bolas de fogo para derrotar zumbis verdes que chegam devagar pelos dois lados da tela. Tem contagem de zumbis derrotados, recorde, três vidas e fim de jogo. Funciona com teclado e com botões de toque no celular.">
 <style>
   /* ===== ESTILO DA PÁGINA ===== */
   html, body {
@@ -141,7 +141,7 @@
     <kbd>Espaço</kbd> <kbd>↑</kbd> ou <kbd>W</kbd> pular ·
     <kbd>F</kbd> soltar fogo
   </div>
-  <div class="dica" style="font-size:13px; opacity:0.6">Clique no jogo primeiro, se o teclado não responder</div>
+  <div class="dica" style="font-size:13px; opacity:0.6">Derrote os zumbis com fogo e pule por cima deles para escapar · clique no jogo se o teclado não responder</div>
 
 <script>
 // ===== CONFIGURAÇÃO DO CANVAS =====
@@ -173,13 +173,37 @@ const boingu = {
 
   // fogo
   recargaFogo: 0,   // quadros que faltam para poder atirar de novo
-  bocaAberta: 0     // quadros com a boca aberta depois de atirar
+  bocaAberta: 0,    // quadros com a boca aberta depois de atirar
+
+  // dano
+  invencivel: 0,    // quadros piscando sem poder ser atingido
+  empurrao: 0       // empurrão para trás quando um zumbi encosta
 };
 
 // ===== FOGO =====
 let bolasDeFogo = [];
 let faiscas = [];
 const aleatorio = (min, max) => min + Math.random() * (max - min);
+
+// ===== ESTADO DO JOGO =====
+function lerRecorde() {
+  try { return Number(localStorage.getItem("boingu-recorde")) || 0; } catch (erro) { return 0; }
+}
+function salvarRecorde() {
+  try { localStorage.setItem("boingu-recorde", jogo.recorde); } catch (erro) { /* sem salvar: tudo bem */ }
+}
+const jogo = {
+  estado: "jogando",  // "jogando" ou "fim"
+  mortos: 0,          // zumbis derrotados nesta partida
+  recorde: lerRecorde(), // fica salvo no navegador de cada pessoa
+  novoRecorde: false,
+  vidas: 3,
+  tempo: 0,           // quadros desde o começo da partida (deixa o jogo mais difícil aos poucos)
+  proximoZumbi: 90,   // quadros até o próximo zumbi aparecer
+  tempoFim: 0         // quadros desde o "Fim de jogo"
+};
+let zumbis = [];
+let fumacas = [];   // fumacinha verde quando um zumbi morre
 
 // ===== TECLADO =====
 const teclas = {};       // teclas seguradas agora
@@ -236,7 +260,20 @@ function atualizar() {
   const direita = ativa("arrowright") || ativa("d");
   const pular = ativa(" ") || ativa("arrowup") || ativa("w");
   const atirar = ativa("f");
+  const apertos = new Set(apertouAgora);
   apertouAgora.clear();
+
+  // ----- FIM DE JOGO: espera o jogador pedir outra partida -----
+  if (jogo.estado === "fim") {
+    jogo.tempoFim++;
+    const querJogar = ["enter", " ", "f", "arrowup", "w", "toque"].some(t => apertos.has(t));
+    if (jogo.tempoFim > 45 && querJogar) reiniciar(); // pequena espera para não reiniciar sem querer
+    atualizarFogo();
+    atualizarFumacas();
+    moverNuvens();
+    return;
+  }
+  jogo.tempo++;
 
   if (esquerda && !direita) {
     boingu.velocidade -= boingu.aceleracao;
@@ -252,6 +289,11 @@ function atualizar() {
   // limita a velocidade
   boingu.velocidade = Math.max(-boingu.velMax, Math.min(boingu.velMax, boingu.velocidade));
   boingu.x += boingu.velocidade;
+
+  // empurrão de quando um zumbi encosta (vai diminuindo)
+  b.x += b.empurrao;
+  b.empurrao *= 0.85;
+  if (b.invencivel > 0) b.invencivel--;
 
   // não deixa sair da tela
   if (boingu.x < boingu.raio) { boingu.x = boingu.raio; boingu.velocidade = 0; }
@@ -285,6 +327,8 @@ function atualizar() {
     b.recargaFogo = 18; // ~0,3 segundo entre um tiro e outro
   }
   atualizarFogo();
+  atualizarZumbis();
+  atualizarFumacas();
   moverNuvens();
 
   // avança a animação conforme ele anda (ou devagar quando parado)
@@ -347,8 +391,8 @@ function atualizarFogo() {
     criarFaisca(bola.x - bola.dir * 8, bola.y + aleatorio(-4, 4),
                 -bola.vx * 0.15 + aleatorio(-0.5, 0.5), aleatorio(-1.2, 0.3));
   }
-  // remove as que saíram da tela
-  bolasDeFogo = bolasDeFogo.filter(bola => bola.x > -40 && bola.x < LARGURA + 40);
+  // remove as que saíram da tela ou acertaram um zumbi
+  bolasDeFogo = bolasDeFogo.filter(bola => !bola.acertou && bola.x > -40 && bola.x < LARGURA + 40);
 
   for (const f of faiscas) {
     f.x += f.vx;
@@ -389,6 +433,303 @@ function desenharFogo() {
     ctx.beginPath();
     ctx.arc(bola.x, bola.y, raio, 0, Math.PI * 2);
     ctx.fill();
+  }
+}
+
+// ===== ZUMBIS =====
+const ZUMBI_CENTRO_Y = CHAO_Y - 34; // altura do meio do corpo do zumbi
+const ZUMBI_MORTE = 25;             // quadros da animação de morte
+
+function criarZumbi() {
+  const segundos = jogo.tempo / 60;
+  // nasce na esquerda ou na direita; se o Boingu estiver colado numa borda, nasce do outro lado
+  let lado = Math.random() < 0.5 ? -1 : 1; // -1 = esquerda, 1 = direita
+  if (boingu.x < 140) lado = 1;
+  if (boingu.x > LARGURA - 140) lado = -1;
+
+  zumbis.push({
+    x: lado === -1 ? -30 : LARGURA + 30,
+    dir: -lado,  // anda para dentro da tela
+    // começam bem devagar e vão ficando um pouco mais rápidos com o tempo
+    vel: Math.min(1.6, 0.6 + segundos * 0.006) * aleatorio(0.85, 1.15),
+    fase: aleatorio(0, Math.PI * 2), // para cada um balançar diferente
+    virando: 0,  // quadros "decidindo" dar meia-volta
+    morrendo: 0  // 0 = vivo; depois conta os quadros da animação de morte
+  });
+}
+
+function atualizarZumbis() {
+  const b = boingu;
+
+  // hora de nascer outro zumbi? (vão aparecendo mais seguido com o tempo)
+  jogo.proximoZumbi--;
+  if (jogo.proximoZumbi <= 0) {
+    criarZumbi();
+    const segundos = jogo.tempo / 60;
+    jogo.proximoZumbi = Math.max(50, 160 - segundos * 1.5) * aleatorio(0.75, 1.25);
+  }
+
+  for (const z of zumbis) {
+    if (z.morrendo > 0) { z.morrendo++; continue; }
+
+    // anda devagar na direção do Boingu, mas demora para dar meia-volta
+    // (assim dá para pular por cima e ganhar distância)
+    const paraOnde = Math.sign(b.x - z.x) || z.dir;
+    if (paraOnde !== z.dir) {
+      z.virando++;
+      if (z.virando > 45) { z.dir = paraOnde; z.virando = 0; }
+    } else {
+      z.virando = 0;
+    }
+    z.x += z.dir * z.vel;
+    z.fase += 0.05 + z.vel * 0.05;
+
+    // bola de fogo acertou?
+    for (const bola of bolasDeFogo) {
+      if (!bola.acertou && Math.abs(bola.x - z.x) < 34 && Math.abs(bola.y - ZUMBI_CENTRO_Y) < 44) {
+        bola.acertou = true;
+        matarZumbi(z);
+        break;
+      }
+    }
+    if (z.morrendo > 0) continue;
+
+    // encostou no Boingu? (pulando alto o bastante, ele passa por cima)
+    if (b.invencivel === 0 && Math.abs(b.x - z.x) < 46 && b.alturaPulo < 50) {
+      levarDano(z);
+    }
+  }
+
+  zumbis = zumbis.filter(z => z.morrendo < ZUMBI_MORTE);
+  bolasDeFogo = bolasDeFogo.filter(bola => !bola.acertou);
+}
+
+function matarZumbi(z) {
+  z.morrendo = 1;
+  jogo.mortos++;
+  if (jogo.mortos > jogo.recorde) {
+    jogo.recorde = jogo.mortos;
+    jogo.novoRecorde = true;
+    salvarRecorde();
+  }
+  // fumacinha verde e faíscas
+  for (let i = 0; i < 12; i++) {
+    const vida = Math.floor(aleatorio(30, 50));
+    fumacas.push({
+      x: z.x + aleatorio(-20, 20), y: ZUMBI_CENTRO_Y + aleatorio(-25, 25),
+      vx: aleatorio(-1, 1), vy: aleatorio(-1.5, -0.3),
+      r: aleatorio(6, 12), vida, max: vida
+    });
+  }
+  for (let i = 0; i < 10; i++) criarFaisca(z.x, ZUMBI_CENTRO_Y, aleatorio(-3, 3), aleatorio(-3, 1));
+}
+
+function levarDano(z) {
+  const b = boingu;
+  jogo.vidas--;
+  b.invencivel = 90; // 1,5 segundo piscando
+  b.empurrao = (Math.sign(b.x - z.x) || -z.dir) * 9; // empurrado para longe do zumbi
+  if (b.noChao) { b.velY = 5; b.noChao = false; } // pulinho de susto
+
+  if (jogo.vidas <= 0) {
+    jogo.estado = "fim";
+    jogo.tempoFim = 0;
+    b.invencivel = 0;
+  }
+}
+
+function reiniciar() {
+  Object.assign(boingu, {
+    x: LARGURA / 2, velocidade: 0, direcao: 1,
+    alturaPulo: 0, velY: 0, noChao: true, impacto: 0,
+    segurandoPulo: true, // não pula sozinho se a tecla ainda estiver apertada
+    recargaFogo: 20, bocaAberta: 0,
+    invencivel: 60, empurrao: 0 // 1 segundo de proteção no começo
+  });
+  Object.assign(jogo, {
+    estado: "jogando", mortos: 0, novoRecorde: false,
+    vidas: 3, tempo: 0, proximoZumbi: 90, tempoFim: 0
+  });
+  zumbis = [];
+  bolasDeFogo = [];
+}
+
+function atualizarFumacas() {
+  for (const f of fumacas) {
+    f.x += f.vx;
+    f.y += f.vy;
+    f.r += 0.4; // vai crescendo enquanto some
+    f.vida--;
+  }
+  fumacas = fumacas.filter(f => f.vida > 0);
+}
+
+function desenharFumacas() {
+  for (const f of fumacas) {
+    ctx.fillStyle = `rgba(150, 180, 130, ${0.6 * f.vida / f.max})`;
+    ctx.beginPath();
+    ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function desenharZumbis() {
+  for (const z of zumbis) {
+    const t = z.morrendo > 0 ? z.morrendo / ZUMBI_MORTE : 0; // 0 = vivo, 1 = sumiu
+    const quique = Math.abs(Math.sin(z.fase)) * 3;
+    const balanco = Math.sin(z.fase * 1.3) * 3;
+    const arrasta = Math.sin(z.fase) * 6;
+
+    // sombra
+    ctx.fillStyle = `rgba(0,0,0,${0.2 * (1 - t)})`;
+    ctx.beginPath();
+    ctx.ellipse(z.x, CHAO_Y + 4, 24 * (1 - t * 0.5), 5, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.save();
+    ctx.globalAlpha = 1 - t;               // some ao morrer
+    ctx.translate(z.x, ZUMBI_CENTRO_Y - quique);
+    ctx.scale(z.dir * (1 + t * 0.3), 1 - t * 0.5); // vira para onde anda; achata ao morrer
+    ctx.rotate(Math.sin(z.fase) * 0.1 + 0.08);    // cambaleia, meio inclinado para frente
+    ctx.lineCap = "round";
+
+    // pés arrastando
+    ctx.fillStyle = "#3f5a33";
+    ctx.beginPath();
+    ctx.ellipse(-10 + arrasta, 30, 10, 5, 0, 0, Math.PI * 2);
+    ctx.ellipse(12 - arrasta, 31, 10, 5, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // braço de trás
+    ctx.strokeStyle = "#55753f";
+    ctx.lineWidth = 8;
+    ctx.beginPath();
+    ctx.moveTo(4, -6);
+    ctx.lineTo(34, -10 + balanco);
+    ctx.stroke();
+
+    // corpo verde-acinzentado
+    const corpo = ctx.createRadialGradient(-8, -12, 4, 0, 0, 36);
+    corpo.addColorStop(0, "#b5d39a");
+    corpo.addColorStop(1, "#5f8a4c");
+    ctx.fillStyle = corpo;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 24, 30, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // manchas
+    ctx.fillStyle = "rgba(60, 90, 45, 0.5)";
+    ctx.beginPath();
+    ctx.arc(-10, 12, 5, 0, Math.PI * 2);
+    ctx.arc(-14, -6, 3, 0, Math.PI * 2);
+    ctx.arc(6, 18, 3.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // cabelinho desgrenhado
+    ctx.strokeStyle = "#3f5a33";
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(-4, -29); ctx.lineTo(-8, -38);
+    ctx.moveTo(1, -30);  ctx.lineTo(2, -40);
+    ctx.moveTo(6, -29);  ctx.lineTo(11, -36);
+    ctx.stroke();
+
+    // olhos desencontrados (um grande, um pequeno)
+    ctx.fillStyle = "#f4f7dc";
+    ctx.beginPath();
+    ctx.arc(8, -10, 8, 0, Math.PI * 2);
+    ctx.arc(20, -5, 5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#7a1010";
+    ctx.beginPath();
+    ctx.arc(10, -8, 3, 0, Math.PI * 2);
+    ctx.arc(21, -6, 2, 0, Math.PI * 2);
+    ctx.fill();
+
+    // sobrancelha caída
+    ctx.strokeStyle = "#3f5a33";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(0, -20);
+    ctx.lineTo(14, -17);
+    ctx.stroke();
+
+    // boca em zigue-zague com um dente
+    ctx.strokeStyle = "#2b3a22";
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(4, 10); ctx.lineTo(9, 7); ctx.lineTo(14, 11); ctx.lineTo(19, 7); ctx.lineTo(23, 10);
+    ctx.stroke();
+    ctx.fillStyle = "#f4f7dc";
+    ctx.fillRect(11, 8, 3, 4);
+
+    // braço da frente, esticado
+    ctx.strokeStyle = "#6f9a5a";
+    ctx.lineWidth = 8;
+    ctx.beginPath();
+    ctx.moveTo(6, 4);
+    ctx.lineTo(38, -balanco);
+    ctx.stroke();
+
+    // clarão branco ao ser atingido
+    if (t > 0) {
+      ctx.fillStyle = `rgba(255, 255, 255, ${0.7 * (1 - t)})`;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 24, 30, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+}
+
+// ===== PLACAR (em cima) E FIM DE JOGO =====
+function textoComContorno(texto, x, y, alinhamento, tamanho) {
+  ctx.font = `bold ${tamanho}px "Segoe UI", Arial, sans-serif`;
+  ctx.textAlign = alinhamento;
+  ctx.textBaseline = "middle";
+  ctx.lineJoin = "round";
+  ctx.lineWidth = 5;
+  ctx.strokeStyle = "rgba(30, 27, 46, 0.85)";
+  ctx.strokeText(texto, x, y);
+  ctx.fillStyle = "#fff";
+  ctx.fillText(texto, x, y);
+}
+
+function desenharCoracao(x, y, tam, cheio) {
+  ctx.beginPath();
+  ctx.moveTo(x, y + tam * 0.3);
+  ctx.bezierCurveTo(x, y, x - tam / 2, y, x - tam / 2, y + tam * 0.3);
+  ctx.bezierCurveTo(x - tam / 2, y + tam * 0.6, x, y + tam * 0.75, x, y + tam);
+  ctx.bezierCurveTo(x, y + tam * 0.75, x + tam / 2, y + tam * 0.6, x + tam / 2, y + tam * 0.3);
+  ctx.bezierCurveTo(x + tam / 2, y, x, y, x, y + tam * 0.3);
+  ctx.closePath();
+  ctx.fillStyle = cheio ? "#ff3b5c" : "rgba(255, 255, 255, 0.25)";
+  ctx.fill();
+  ctx.lineWidth = 2.5;
+  ctx.strokeStyle = "rgba(30, 27, 46, 0.85)";
+  ctx.stroke();
+}
+
+function desenharPlacar() {
+  for (let i = 0; i < 3; i++) desenharCoracao(30 + i * 34, 17, 26, i < jogo.vidas);
+  textoComContorno(`🧟 Zumbis derrotados: ${jogo.mortos}`, LARGURA / 2, 30, "center", 22);
+  textoComContorno(`🏆 Recorde: ${jogo.recorde}`, LARGURA - 18, 30, "right", 18);
+}
+
+function desenharFimDeJogo() {
+  ctx.fillStyle = "rgba(20, 15, 35, 0.6)";
+  ctx.fillRect(0, 0, LARGURA, ALTURA);
+  textoComContorno("Fim de jogo!", LARGURA / 2, 150, "center", 54);
+  const plural = jogo.mortos === 1 ? "zumbi" : "zumbis";
+  textoComContorno(`Você derrotou ${jogo.mortos} ${plural}`, LARGURA / 2, 215, "center", 28);
+  if (jogo.novoRecorde) textoComContorno("🏆 Novo recorde!", LARGURA / 2, 262, "center", 26);
+
+  if (jogo.tempoFim > 45) {
+    const noCelular = document.documentElement.classList.contains("toque");
+    const msg = noCelular ? "Toque na tela para jogar de novo" : "Aperte Enter (ou clique) para jogar de novo";
+    ctx.globalAlpha = 0.65 + 0.35 * Math.sin(jogo.tempoFim * 0.1); // pisca devagar
+    textoComContorno(msg, LARGURA / 2, 325, "center", 22);
+    ctx.globalAlpha = 1;
   }
 }
 
@@ -461,6 +802,8 @@ function desenharBoingu() {
   ctx.fill();
 
   ctx.save();
+  // pisca enquanto está protegido depois de levar dano
+  if (b.invencivel > 0 && Math.floor(b.invencivel / 5) % 2 === 0) ctx.globalAlpha = 0.35;
   ctx.translate(b.x, centroY);
   ctx.scale(b.direcao, 1); // vira para o lado em que anda
   ctx.rotate(b.velocidade * 0.025); // inclina um pouco ao andar
@@ -552,12 +895,18 @@ function loop(agora) {
   }
 
   desenharCenario();
+  desenharZumbis();
   desenharBoingu();
   desenharFogo();
+  desenharFumacas();
+  desenharPlacar();
+  if (jogo.estado === "fim") desenharFimDeJogo();
   requestAnimationFrame(loop);
 }
 canvas.tabIndex = 0;
 canvas.addEventListener("click", () => canvas.focus());
+// tocar/clicar no jogo serve para começar outra partida depois do "Fim de jogo"
+canvas.addEventListener("pointerdown", () => apertouAgora.add("toque"));
 window.focus();
 requestAnimationFrame(loop);
 </script>
