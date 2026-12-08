@@ -26,10 +26,20 @@
     font-size: 32px;
     letter-spacing: 2px;
   }
+  :root {
+    --espaco-extra: 150px; /* espaço da tela reservado para título e dicas */
+  }
+  #area {
+    position: relative; /* os botões de toque ficam por cima do jogo */
+  }
   canvas {
+    display: block;
     border-radius: 12px;
     box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
-    max-width: 95vw;
+    /* cabe na tela na largura E na altura, mantendo o formato 16:9 */
+    width: min(800px, 95vw, calc((100vh - var(--espaco-extra)) * 16 / 9));
+    width: min(800px, 95vw, calc((100dvh - var(--espaco-extra)) * 16 / 9));
+    height: auto;
   }
   .dica {
     opacity: 0.8;
@@ -41,11 +51,91 @@
     padding: 2px 7px;
     font-family: inherit;
   }
+
+  /* ===== CONTROLES DE TOQUE (só aparecem em celular/tablet) ===== */
+  #controles, #aviso-girar {
+    display: none;
+  }
+  .toque #controles {
+    display: block;
+    position: absolute;
+    inset: 0;
+    pointer-events: none; /* só os botões recebem o toque */
+  }
+  .grupo {
+    position: absolute;
+    bottom: 5%;
+    display: flex;
+    gap: 3vmin;
+    pointer-events: auto;
+  }
+  .grupo.esquerda { left: 3%; }
+  .grupo.direita { right: 3%; }
+  .botao {
+    width: clamp(48px, 13vmin, 84px);
+    height: clamp(48px, 13vmin, 84px);
+    padding: 0;
+    border-radius: 50%;
+    border: 2px solid rgba(255, 255, 255, 0.6);
+    background: rgba(30, 27, 46, 0.35);
+    color: #fff;
+    font-size: clamp(20px, 6vmin, 36px);
+    line-height: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    /* evita zoom, seleção de texto e menu ao segurar o dedo */
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .botao.apertado {
+    background: rgba(255, 255, 255, 0.45);
+    transform: scale(0.92);
+  }
+  .toque body {
+    gap: 8px;
+    overflow: hidden;
+    overscroll-behavior: none;
+    touch-action: manipulation;
+  }
+  .toque .dica { display: none; } /* dicas de teclado não servem no celular */
+  .toque h1 { font-size: 22px; }
+  .toque { --espaco-extra: 60px; }
+
+  /* celular deitado: esconde o título para o jogo ocupar a tela */
+  @media (orientation: landscape) {
+    .toque h1 { display: none; }
+    .toque { --espaco-extra: 16px; }
+  }
+  /* celular em pé: pede para girar */
+  @media (orientation: portrait) {
+    .toque #aviso-girar {
+      display: block;
+      font-size: 16px;
+      opacity: 0.85;
+    }
+  }
 </style>
 </head>
 <body>
   <h1>BOINGU</h1>
-  <canvas id="jogo" width="800" height="450"></canvas>
+  <div id="area">
+    <canvas id="jogo" width="800" height="450"></canvas>
+    <div id="controles">
+      <div class="grupo esquerda">
+        <button class="botao" data-tecla="arrowleft" aria-label="Andar para a esquerda">◀</button>
+        <button class="botao" data-tecla="arrowright" aria-label="Andar para a direita">▶</button>
+      </div>
+      <div class="grupo direita">
+        <button class="botao" data-tecla="f" aria-label="Soltar fogo">🔥</button>
+        <button class="botao" data-tecla="arrowup" aria-label="Pular">⬆</button>
+      </div>
+    </div>
+  </div>
+  <div id="aviso-girar">🔄 Gire o celular para jogar melhor</div>
   <div class="dica">
     <kbd>←</kbd> <kbd>→</kbd> ou <kbd>A</kbd> <kbd>D</kbd> andar ·
     <kbd>Espaço</kbd> <kbd>↑</kbd> ou <kbd>W</kbd> pular ·
@@ -92,22 +182,61 @@ let faiscas = [];
 const aleatorio = (min, max) => min + Math.random() * (max - min);
 
 // ===== TECLADO =====
-const teclas = {};
+const teclas = {};       // teclas seguradas agora
+const apertouAgora = new Set(); // teclas apertadas desde o último quadro
+// (assim um toque bem rapidinho não se perde entre um quadro e outro)
 window.addEventListener("keydown", (e) => {
   teclas[e.key.toLowerCase()] = true;
+  if (!e.repeat) apertouAgora.add(e.key.toLowerCase());
   if (e.key.startsWith("Arrow") || e.key === " ") e.preventDefault(); // evita rolar a página
 });
 window.addEventListener("keyup", (e) => {
   teclas[e.key.toLowerCase()] = false;
 });
 
+// ===== TOQUE (CELULAR E TABLET) =====
+// Descobre se a tela é de toque para mostrar os botões
+function ativarModoToque() {
+  document.documentElement.classList.add("toque");
+}
+const ehCelular = matchMedia("(hover: none) and (pointer: coarse)").matches ||
+  (navigator.maxTouchPoints > 0 && /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent));
+if (ehCelular) ativarModoToque();
+window.addEventListener("touchstart", ativarModoToque, { once: true }); // garantia extra
+
+// Cada botão "aperta" e "solta" a tecla correspondente,
+// então o resto do jogo funciona igual ao teclado.
+// Vários dedos ao mesmo tempo funcionam (andar + pular + fogo).
+for (const botao of document.querySelectorAll(".botao")) {
+  const tecla = botao.dataset.tecla;
+  const apertar = (e) => {
+    e.preventDefault();
+    // o botão continua apertado mesmo se o dedo escorregar para fora dele
+    try { botao.setPointerCapture(e.pointerId); } catch (erro) { /* alguns navegadores não deixam: tudo bem */ }
+    teclas[tecla] = true;
+    apertouAgora.add(tecla);
+    botao.classList.add("apertado");
+  };
+  const soltar = () => {
+    teclas[tecla] = false;
+    botao.classList.remove("apertado");
+  };
+  botao.addEventListener("pointerdown", apertar);
+  botao.addEventListener("pointerup", soltar);
+  botao.addEventListener("pointercancel", soltar);
+  botao.addEventListener("lostpointercapture", soltar);
+  botao.addEventListener("contextmenu", (e) => e.preventDefault());
+}
+
 // ===== ATUALIZA A LÓGICA A CADA QUADRO =====
 function atualizar() {
   const b = boingu;
-  const esquerda = teclas["arrowleft"] || teclas["a"];
-  const direita = teclas["arrowright"] || teclas["d"];
-  const pular = teclas[" "] || teclas["arrowup"] || teclas["w"];
-  const atirar = teclas["f"];
+  const ativa = (tecla) => teclas[tecla] || apertouAgora.has(tecla);
+  const esquerda = ativa("arrowleft") || ativa("a");
+  const direita = ativa("arrowright") || ativa("d");
+  const pular = ativa(" ") || ativa("arrowup") || ativa("w");
+  const atirar = ativa("f");
+  apertouAgora.clear();
 
   if (esquerda && !direita) {
     boingu.velocidade -= boingu.aceleracao;
